@@ -1,0 +1,126 @@
+import re
+import time
+import queue
+import threading
+from functools import lru_cache
+
+# A tiny offline phrase book (English -> Spanish / French).
+PHRASES = {
+    "es": {
+        "hello": "hola", "good morning": "buenos días", "good night": "buenas noches",
+        "thank you": "gracias", "thank you very much": "muchas gracias", "please": "por favor",
+        "how are you": "cómo estás", "i am fine": "estoy bien", "i am hungry": "tengo hambre",
+        "i am thirsty": "tengo sed", "where is the station": "dónde está la estación",
+        "where is the bathroom": "dónde está el baño", "how much is this": "cuánto cuesta esto",
+        "i do not understand": "no entiendo", "do you speak english": "hablas inglés",
+        "my name is": "me llamo", "nice to meet you": "mucho gusto",
+        "see you tomorrow": "hasta mañana", "goodbye": "adiós", "i want water": "quiero agua",
+    },
+    "fr": {
+        "hello": "bonjour", "good morning": "bonjour", "good night": "bonne nuit",
+        "thank you": "merci", "thank you very much": "merci beaucoup", "please": "s'il vous plaît",
+        "how are you": "comment allez-vous", "i am fine": "je vais bien", "i am hungry": "j'ai faim",
+        "i am thirsty": "j'ai soif", "where is the station": "où est la gare",
+        "where is the bathroom": "où sont les toilettes", "how much is this": "combien ça coûte",
+        "i do not understand": "je ne comprends pas", "do you speak english": "parlez-vous anglais",
+        "my name is": "je m'appelle", "nice to meet you": "enchanté",
+        "see you tomorrow": "à demain", "goodbye": "au revoir", "i want water": "je veux de l'eau",
+    },
+}
+WORDS = {
+    "es": {"i": "yo", "you": "tú", "we": "nosotros", "want": "quiero", "need": "necesito", "water": "agua",
+           "food": "comida", "coffee": "café", "tea": "té", "help": "ayuda", "where": "dónde", "is": "está",
+           "the": "el", "a": "un", "station": "estación", "hotel": "hotel", "today": "hoy", "tomorrow": "mañana",
+           "good": "bueno", "very": "muy", "big": "grande", "house": "casa", "book": "libro", "am": "soy",
+           "tired": "cansado", "love": "amo", "learning": "aprendiendo", "python": "python"},
+    "fr": {"i": "je", "you": "tu", "we": "nous", "want": "veux", "need": "besoin", "water": "eau",
+           "food": "nourriture", "coffee": "café", "tea": "thé", "help": "aide", "where": "où", "is": "est",
+           "the": "le", "a": "un", "station": "gare", "hotel": "hôtel", "today": "aujourd'hui", "tomorrow": "demain",
+           "good": "bon", "very": "très", "big": "grand", "house": "maison", "book": "livre", "am": "suis",
+           "tired": "fatigué", "love": "aime", "learning": "apprendre", "python": "python"},
+}
+STOP = {
+    "en": {"the", "is", "are", "and", "you", "i", "to", "of", "in", "where", "how", "what", "do", "my", "this"},
+    "es": {"el", "la", "es", "y", "tú", "yo", "de", "en", "dónde", "cómo", "qué", "mi", "esto", "está", "los"},
+    "fr": {"le", "la", "est", "et", "vous", "je", "de", "où", "comment", "que", "mon", "ceci", "les", "un"},
+}
+
+
+def tokens(text):
+    return re.findall(r"[\w']+", text)
+
+
+def detect_language(text):
+    words = {w.lower() for w in tokens(text)}
+    scores = {lang: len(words & stop) for lang, stop in STOP.items()}
+    best = max(scores, key=scores.get)
+    return best if scores[best] > 0 else "unknown"
+
+
+def translate(text, target="es"):
+    """Longest phrase first (up to 4 words), then single words. Unknown words stay in [brackets]."""
+    original = tokens(text)
+    low = [w.lower() for w in original]
+    out, i = [], 0
+    while i < len(low):
+        for size in (4, 3, 2, 1):
+            chunk = " ".join(low[i:i + size])
+            if size > 1 and chunk in PHRASES[target]:
+                out.append(PHRASES[target][chunk]); i += size; break
+            if size == 1:
+                if chunk in PHRASES[target]:
+                    out.append(PHRASES[target][chunk])
+                elif chunk in WORDS[target]:
+                    out.append(WORDS[target][chunk])
+                elif original[i][0].isupper():
+                    out.append(original[i])             # looks like a name: keep it
+                else:
+                    out.append(f"[{original[i]}]")      # unknown word: show it
+                i += 1
+    return " ".join(out)
+
+
+@lru_cache(maxsize=256)
+def cached_translate(text, target):
+    return translate(text, target)
+
+
+def pipeline(sentences, target="es", delay=0.4):
+    """Real-time shape: one thread 'listens', another translates, a queue connects them."""
+    q = queue.Queue()
+    results = []
+    start = time.time()
+
+    def listener():
+        for s in sentences:
+            time.sleep(delay)                           # a person speaks, then pauses
+            q.put((s, time.time() - start))
+        q.put(None)                                     # end marker
+
+    def translator():
+        while True:
+            item = q.get()
+            if item is None:
+                break
+            s, heard_at = item
+            t = translate(s, target)
+            results.append((heard_at, time.time() - start, s, t))
+
+    threads = [threading.Thread(target=listener), threading.Thread(target=translator)]
+    for th in threads: th.start()
+    for th in threads: th.join()
+    return results
+
+
+def main():
+    target = "es"
+    print("Type English (q to quit). Target language:", target)
+    while True:
+        text = input("> ").strip()
+        if text.lower() == "q":
+            break
+        print(f"[{detect_language(text)}] -> {translate(text, target)}")
+
+
+if __name__ == "__main__":
+    main()
